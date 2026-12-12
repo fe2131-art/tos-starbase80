@@ -1,0 +1,138 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Starbase 80 1.6.7 is a
+    # self-hosted homepage that
+    # shows your services and
+    # links as an app-style icon
+    # grid with categories and
+    # light/dark themes. Packaged
+    # unmodified from the upstream
+    # author's Docker Hub image
+    # jordanroher/starbase-80:1.6.7,
+    # version-pinned for amd64 and
+    # arm64 (verified from the
+    # Docker Hub API), not a
+    # floating tag. One container:
+    # on every start the upstream
+    # entrypoint rebuilds the
+    # static page from your
+    # config.json and nginx serves
+    # it. No database and no
+    # external service is needed.
+    # Licence: MIT (upstream
+    # licence bundled verbatim as
+    # upstream-LICENSE.txt);
+    # Starbase 80 is a project of
+    # Jordan Roher.
+    image: jordanroher/starbase-80:1.6.7
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # Two mounts inside the app
+    # data folder: config/ is
+    # /app/src/config and holds
+    # config.json (seeded with one
+    # example service on first
+    # start; edit it to list your
+    # own services), and icons/ is
+    # /app/public/icons for your
+    # own icon files (referenced
+    # in config.json as
+    # /icons/<file>). Restart the
+    # app after editing: the page
+    # is rebuilt at start, and
+    # invalid JSON stops the
+    # container with an error in
+    # the log. Privacy: config.json
+    # and your icons stay in the
+    # app data folder only, and
+    # deleting that folder deletes
+    # them. Back up the folder and
+    # keep copies private, because
+    # the page lists your internal
+    # service addresses.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/config:/app/src/config
+      - /Volume1/DockerAppData/__APP_ID__/icons:/app/public/icons
+    # Web UI: http://<NAS>:18652/
+    # (4173 inside the container).
+    # No other port is published.
+    # Authentication: there is no
+    # sign-in or password at all
+    # and no account to create.
+    # Anyone who can reach the
+    # port can view the page and
+    # every link on it. Keep it on
+    # a trusted LAN only, never
+    # expose port 18652 directly
+    # to the internet, and put a
+    # TLS reverse proxy with
+    # authentication in front for
+    # any wider access. The HTTP
+    # is unencrypted.
+    ports:
+      - "18652:4173"
+    # No secret is written in this
+    # file; the app has no
+    # accounts or secrets.
+    # Third-party API disclosure:
+    # the server itself sends
+    # nothing anywhere and there
+    # is no telemetry. Your
+    # browser loads an icon from
+    # cdn.jsdelivr.net only if your
+    # config.json uses a Dashboard
+    # Icons name, a selfh.st name
+    # (selfhst- prefix) or a
+    # Material Design name (mdi-
+    # prefix), and loads any
+    # absolute icon URL you put in
+    # the config. The seeded
+    # example uses no external
+    # icon. Links open only when
+    # clicked.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - HOME=/home/node
+      - TITLE=Starbase 80
+    # The upstream entrypoint
+    # rebuilds the page inside
+    # /app and starts nginx, so it
+    # needs write access there and
+    # to the nginx pid, log and
+    # temp folders. The wrapper
+    # below starts as root only to
+    # seed config.json on first
+    # start and hand those folders
+    # (including config/ and
+    # icons/ in the app data
+    # folder) to the image's node
+    # user (1000), then drops to
+    # that user with setpriv; the
+    # build and nginx never run as
+    # root. No privileged mode, no
+    # added capabilities and no
+    # docker socket.
+    user: "0:0"
+    entrypoint: ["sh", "-c", "mkdir -p /app/src/config /app/public/icons /var/lib/nginx/body /var/lib/nginx/proxy /var/lib/nginx/fastcgi /var/lib/nginx/uwsgi /var/lib/nginx/scgi /var/log/nginx; if [ ! -f /app/src/config/config.json ]; then printf '%s\n' '[{\"category\":\"My services\",\"services\":[{\"name\":\"Example\",\"uri\":\"http://192.168.1.1/\",\"description\":\"Edit config.json in the app data folder\"}]}]' > /app/src/config/config.json; fi; touch /run/nginx.pid /var/log/nginx/error.log /var/log/nginx/access.log; chown 1000:1000 /app /app/index.html /app/tailwind.config.mjs; chown -R 1000:1000 /app/src /app/public /var/lib/nginx /var/log/nginx; chown 1000:1000 /run/nginx.pid; exec setpriv --reuid=1000 --regid=1000 --clear-groups /app/docker-entrypoint.sh nginx -g 'daemon off;'"]
+    # Healthcheck: the homepage
+    # must answer on loopback,
+    # using the wget already in
+    # the image (verified live).
+    # Proxy variables are unset
+    # first so the probe always
+    # goes directly to loopback.
+    # start_period covers the
+    # page rebuild at start.
+    healthcheck:
+      test: ["CMD-SHELL", "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; wget -q -O /dev/null --timeout=5 http://127.0.0.1:4173/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 18652
+    protocol: http
