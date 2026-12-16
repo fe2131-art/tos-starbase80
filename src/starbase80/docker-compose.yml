@@ -96,26 +96,61 @@ services:
       - TZ=${TZ:-Asia/Shanghai}
       - HOME=/home/node
       - TITLE=Starbase 80
-    # The upstream entrypoint
-    # rebuilds the page inside
-    # /app and starts nginx, so it
-    # needs write access there and
-    # to the nginx pid, log and
-    # temp folders. The wrapper
-    # below starts as root only to
-    # seed config.json on first
-    # start and hand those folders
-    # (including config/ and
-    # icons/ in the app data
-    # folder) to the image's node
-    # user (1000), then drops to
-    # that user with setpriv; the
+    # Non-root (uid 1000) by
+    # design (V1 rectification,
+    # 1.6.7-1): the upstream
+    # entrypoint rebuilds the page
+    # inside /app and starts nginx,
+    # so it needs write access
+    # there and to the nginx pid,
+    # log and temp folders. The
+    # wrapper below runs as the
+    # image's node user (1000)
+    # from the start: it copies
+    # the app tree to /tmp
+    # (excluding node_modules,
+    # which it links back, and
+    # the config/icons mounts,
+    # which it links to the app
+    # data folder), seeds
+    # config.json on first start,
+    # and runs the patched
+    # entrypoint against the copy
+    # with nginx pid/log/temp
+    # redirected to /tmp. The
     # build and nginx never run as
     # root. No privileged mode, no
     # added capabilities and no
     # docker socket.
-    user: "0:0"
-    entrypoint: ["sh", "-c", "mkdir -p /app/src/config /app/public/icons /var/lib/nginx/body /var/lib/nginx/proxy /var/lib/nginx/fastcgi /var/lib/nginx/uwsgi /var/lib/nginx/scgi /var/log/nginx; if [ ! -f /app/src/config/config.json ]; then printf '%s\n' '[{\"category\":\"My services\",\"services\":[{\"name\":\"Example\",\"uri\":\"http://192.168.1.1/\",\"description\":\"Edit config.json in the app data folder\"}]}]' > /app/src/config/config.json; fi; touch /run/nginx.pid /var/log/nginx/error.log /var/log/nginx/access.log; chown 1000:1000 /app /app/index.html /app/tailwind.config.mjs; chown -R 1000:1000 /app/src /app/public /var/lib/nginx /var/log/nginx; chown 1000:1000 /run/nginx.pid; exec setpriv --reuid=1000 --regid=1000 --clear-groups /app/docker-entrypoint.sh nginx -g 'daemon off;'"]
+    user: "1000:1000"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /tmp/app-copy /tmp/nginx-tmp/body /tmp/nginx-tmp/proxy /tmp/nginx-tmp/fastcgi /tmp/nginx-tmp/uwsgi /tmp/nginx-tmp/scgi /tmp/nginx-conf.d
+        rm -rf /tmp/app-copy/src /tmp/app-copy/public /tmp/app-copy/dist /tmp/app-copy/index.html /tmp/app-copy/tailwind.config.mjs /tmp/app-copy/package.json /tmp/app-copy/node_modules
+        tar --exclude='./node_modules' --exclude='./src/config' --exclude='./public/icons' -cf - -C /app . | tar -xf - -C /tmp/app-copy
+        ln -sfn /app/node_modules /tmp/app-copy/node_modules
+        ln -sfn /app/src/config /tmp/app-copy/src/config
+        ln -sfn /app/public/icons /tmp/app-copy/public/icons
+        if [ ! -f /app/src/config/config.json ]; then
+          printf '%s\n' '[{"category":"My services","services":[{"name":"Example","uri":"http://192.168.1.1/","description":"Edit config.json in the app data folder"}]}]' > /app/src/config/config.json
+        fi
+        sed -e '/^worker_processes 1;/a\
+        user node;\
+        pid /tmp/nginx.pid;\
+        error_log /dev/stderr;' -e 's|include /etc/nginx/conf.d/\*.conf;|include /tmp/nginx-conf.d/*.conf;|' -e '/^http {/a\
+            client_body_temp_path /tmp/nginx-tmp/body;\
+            proxy_temp_path /tmp/nginx-tmp/proxy;\
+            fastcgi_temp_path /tmp/nginx-tmp/fastcgi;\
+            uwsgi_temp_path /tmp/nginx-tmp/uwsgi;\
+            scgi_temp_path /tmp/nginx-tmp/scgi;' /etc/nginx/nginx.conf > /tmp/nginx.conf
+        sed -e 's|root /app/public;|root /tmp/app-copy/public;|' /etc/nginx/conf.d/default.conf > /tmp/nginx-conf.d/default.conf
+        cp /app/docker-entrypoint.sh /tmp/docker-entrypoint.sh
+        sed -i -e 's|/app|/tmp/app-copy|g' /tmp/docker-entrypoint.sh
+        cd /tmp/app-copy
+        exec sh /tmp/docker-entrypoint.sh nginx -c /tmp/nginx.conf -g 'daemon off;'
     # Healthcheck: the homepage
     # must answer on loopback,
     # using the wget already in
